@@ -7,7 +7,7 @@ This is a full-fledged [Spatio-Temporal Asset Catalog (STAC)](https://github.com
 
 STAC Browser supports all STAC versions between 0.6.0 and 1.1.0.
 
-It's not officially supported, but you may also be able to use it for
+It is not officially supported, but you may also be able to use it for
 certain _OGC API - Records_ and _OGC API - Features_ compliant servers.
 
 > [!IMPORTANT]  
@@ -42,7 +42,7 @@ certain _OGC API - Records_ and _OGC API - Features_ compliant servers.
 
 ## Examples
 
-A demo instance is running at <https://browser.moregeo.it>.
+A demo instance is running at: <https://browser.moregeo.it>.
 
 The catalog section of [STAC Index](https://stacindex.org) is also built on top of STAC Browser (currently v2).
 
