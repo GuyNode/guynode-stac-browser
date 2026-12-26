@@ -39,10 +39,23 @@ import TextControl from './maps/TextControl.vue';
 import { mapState } from 'vuex';
 import Select from 'ol/interaction/Select';
 import StacLayer from 'ol-stac';
-import { getStacObjectsForEvent, getStyle } from 'ol-stac/util.js';
+import { getStacObjectsForEvent, getStyle, toOlExtent } from 'ol-stac/util.js';
 import { STACReference } from 'stac-js';
 import MapUtils from './maps/mapUtils.js';
 import GeoJSON from 'ol/format/GeoJSON.js';
+import Feature from 'ol/Feature.js';
+import { fromExtent } from 'ol/geom/Polygon.js';
+import Point from 'ol/geom/Point.js';
+import LineString from 'ol/geom/LineString.js';
+import VectorLayer from 'ol/layer/Vector.js';
+import VectorSource from 'ol/source/Vector.js';
+import { Circle, Stroke, Style } from 'ol/style.js';
+
+const locatorStroke = new Stroke({ color: '#12667a', width: 2, lineDash: [8, 5] });
+const locatorStyle = new Style({
+  stroke: locatorStroke,
+  image: new Circle({ radius: 5, stroke: new Stroke({ color: '#12667a', width: 2 }) })
+});
 
 const selectStyle = getStyle('#ff0000', 2, null);
 let mapId = 0;
@@ -134,11 +147,26 @@ export default {
       await this.showStacLayer();
     },
     async dataSources(dataSources) {
-      if (!this.stacLayer) {
+      if (!this.map || !this.stac) {
         return;
       }
       this.displayLimitError = null;
-      await this.stacLayer.setDataSources(dataSources);
+      if (this.stac.isItem && !this.children && Boolean(dataSources?.length) !== Boolean(this.stacLayer)) {
+        // Switch between the locator and an explicitly requested asset.
+        if (this.stacLayer) {
+          this.map.removeLayer(this.stacLayer);
+          this.stacLayer = null;
+        }
+        if (this.locatorLayer) {
+          this.map.removeLayer(this.locatorLayer);
+          this.locatorLayer = null;
+        }
+        this.ignoreDisplayLimit = false;
+        this.addStacLayer();
+      }
+      else if (this.stacLayer) {
+        await this.stacLayer.setDataSources(dataSources);
+      }
     },
     async children() {
       if (!this.stacLayer) {
@@ -174,6 +202,7 @@ export default {
     // These are created here and not in data() to avoid them being reactive
     this.stacLayer = null;
     this.ignoreDisplayLimit = false;
+    this.locatorLayer = null;
     this.rejectedDataSources = [];
     this.focusHintTimer = null;
     if (this.mapSelection) {
@@ -194,6 +223,7 @@ export default {
     async showStacLayer() {
       this.map = null;
       this.stacLayer = null;
+      this.locatorLayer = null;
       this.displayLimitError = null;
       this.ignoreDisplayLimit = false;
 
@@ -204,7 +234,40 @@ export default {
         this.addStacLayer();
       }
     },
+    addLocatorLayer() {
+      // The map is a locator only. Never replace the item's geometry in the catalog.
+      const bbox = this.stac.getBoundingBox();
+      const view = this.map.getView();
+      const extent = bbox && bbox[1] <= bbox[3] && toOlExtent(bbox, view.getProjection());
+      this.empty = !extent || !extent.every(Number.isFinite);
+      this.$emit('changed', []);
+      if (this.empty) {
+        return;
+      }
+      const [west, south, east, north] = extent;
+      let geometry;
+      if (west === east && south === north) {
+        geometry = new Point([west, south]);
+      }
+      else if (west === east || south === north) {
+        geometry = new LineString([[west, south], [east, north]]);
+      }
+      else {
+        geometry = fromExtent(extent);
+      }
+      this.locatorLayer = new VectorLayer({
+        title: 'Dataset extent (bbox)',
+        source: new VectorSource({ features: [new Feature(geometry)], wrapX: false }),
+        style: locatorStyle
+      });
+      this.map.addLayer(this.locatorLayer);
+      this.fit();
+    },
     addStacLayer() {
+      if (this.stac.isItem && !this.children && !this.dataSources?.length) {
+        this.addLocatorLayer();
+        return;
+      }
       const options = Object.assign({}, this.stacLayerOptions, {
         // Don't set the URL here, as it is already set in the STAC object and is read-only.
         // url: this.stac.getAbsoluteUrl(),
@@ -219,7 +282,11 @@ export default {
         options.maxDisplayPixels = Infinity;
       }
       this.stacLayer = new StacLayer(options);
-      this.stacLayer.on('error', event => {
+      const activeLayer = this.stacLayer;
+      activeLayer.on('error', event => {
+        if (this.stacLayer !== activeLayer) {
+          return;
+        }
         if (event.error?.name === 'DisplayLimitError') {
           // The asset needs to load more data than ol-stac deems safe;
           // offer to display it anyway (see showAnyway)
@@ -233,8 +300,15 @@ export default {
         }
         this.fit();
       });
-      this.stacLayer.on('sourceready', this.fit);
-      this.stacLayer.on('layersready', () => {
+      activeLayer.on('sourceready', () => {
+        if (this.stacLayer === activeLayer) {
+          this.fit();
+        }
+      });
+      activeLayer.on('layersready', () => {
+        if (this.stacLayer !== activeLayer) {
+          return;
+        }
         this.empty = this.stacLayer.isEmpty();
         this.$emit('changed', this.getShownData());
       });
@@ -301,11 +375,15 @@ export default {
       this.$refs.target.style.top = event.pixel[1] + 'px';
     },
     fit() {
-      const extent = this.stacLayer.getExtent();
+      const extent = this.locatorLayer
+        ? this.locatorLayer.getSource().getExtent()
+        : this.stacLayer?.getExtent();
       if (extent) {
         // Update the sizes, otherwise the fit will not work properly and compute a wrong zoom level
         this.map.updateSize();
-        this.map.getView().fit(extent, { padding: [50,50,50,50], maxZoom: this.maxZoom });
+        const [width, height] = this.map.getSize();
+        const padding = this.locatorLayer ? Math.min(50, width / 8, height / 8) : 50;
+        this.map.getView().fit(extent, { padding: [padding, padding, padding, padding], maxZoom: this.maxZoom });
       }
     },
     resetSelection() {
